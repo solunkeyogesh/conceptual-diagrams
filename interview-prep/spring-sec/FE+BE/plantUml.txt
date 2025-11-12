@@ -1,0 +1,201 @@
+@startuml
+title "🌐 End-to-End OAuth2 / OIDC Flow — Frontend + Keycloak + API Gateway + Spring Boot Microservices + PostgreSQL"
+
+skinparam monochrome false
+skinparam shadowing false
+skinparam backgroundColor White
+skinparam defaultFontName "Courier New"
+skinparam sequenceMessageAlign center
+skinparam ParticipantPadding 15
+skinparam BoxPadding 10
+skinparam ArrowThickness 2
+skinparam sequence {
+    Numbering yes
+    NumberingFontColor gray
+    NumberingFontSize 12
+}
+
+actor USER as "👤 User (Browser / SPA)"
+
+box "🖥️ Frontend App (React / Angular SPA)" #FFF3E0
+participant LOGIN as "Login Page\n(OIDC Authorization Code Flow)"
+participant STORE as "Token Storage\n(Local/SessionStorage)"
+participant INTERCEPT as "HTTP Interceptor\n(Adds Bearer Token)"
+participant REFRESH as "Auto Refresh\n(Silent / Timer)"
+end box
+
+box "🔐 Keycloak Server (OIDC Provider)" #E8EAF6
+participant AUTH as "/auth Endpoint"
+participant TOKEN as "/token Endpoint"
+participant SERVICE as "Token Service\n(Sign JWT, Rotate Refresh Token)"
+end box
+
+box "🌉 API Gateway\n(Spring Cloud Gateway / Kong / NGINX)" #E0F7FA
+participant GW_FILTER as "Auth Filter\n(Validate JWT, Role Check)"
+participant ROUTER as "Route Resolver\n(/orders → Order Svc,\n/payments → Payment Svc)"
+end box
+
+box "☕ Microservices Cluster" #E8F5E9
+participant ORDER as "Order Service\n(Spring Boot)"
+participant PAYMENT as "Payment Service\n(Spring Boot)"
+participant INVENTORY as "Inventory Service\n(Spring Boot)"
+end box
+
+box "🗄️ PostgreSQL (Keycloak DB)" #FFF8E1
+participant DB as "Realms, Users, Roles,\nSessions, Keys"
+end box
+
+
+' ============================================================
+== 1️⃣ Login & Token Issuance ==
+USER -> LOGIN : (1) Click “Login with Keycloak”
+LOGIN -> AUTH : (2) Redirect → /realms/demo/.../auth
+AUTH -> USER : (3) Show login form
+USER -> AUTH : (4) Submit credentials
+AUTH -> TOKEN : (5) Exchange Auth Code for Tokens
+TOKEN -> SERVICE : (6) Issue Access + ID + Refresh Tokens
+SERVICE -> DB : (7) Persist session + refresh token
+SERVICE -> LOGIN : (8) Return tokens (Access, ID, Refresh)
+LOGIN -> STORE : (9) Save tokens locally
+
+note right of SERVICE #F3E5F5
+🪪 **ID Token** → identity info  
+🔐 **Access Token** → API access  
+♻️ **Refresh Token** → renew access  
+Stored in DB → USER_SESSION, CREDENTIAL tables  
+end note
+
+
+' ============================================================
+== 2️⃣ API Access through Gateway ==
+USER -> INTERCEPT : (10) Call API /orders
+INTERCEPT -> GW_FILTER : (11) Authorization: Bearer <Access Token>
+GW_FILTER -> AUTH : (12) GET /.well-known/openid-configuration (if not cached)
+AUTH --> GW_FILTER : (13) Return jwks_uri
+GW_FILTER -> TOKEN : (14) GET /protocol/openid-connect/certs
+TOKEN -> DB : (15) Load realm keys
+DB --> TOKEN : (16) Return keyset (RSA public keys)
+TOKEN --> GW_FILTER : (17) JWKS (public keys)
+GW_FILTER -> GW_FILTER : (18) Validate JWT signature, expiry, role
+GW_FILTER -> ROUTER : (19) Determine route (/orders)
+ROUTER -> ORDER : (20) Forward request → Order Service
+ORDER -> PAYMENT : (21) Cross-service call → verify payment
+PAYMENT -> INVENTORY : (22) Check stock availability
+INVENTORY --> PAYMENT : (23) Stock confirmed
+PAYMENT --> ORDER : (24) Payment processed
+ORDER --> ROUTER : (25) Order response
+ROUTER --> GW_FILTER : (26) Return 200 OK
+GW_FILTER --> INTERCEPT : (27) Authorized response
+INTERCEPT --> USER : (28) Show success in UI
+
+
+' ============================================================
+== 3️⃣ Subsequent API Call ==
+USER -> INTERCEPT : (29) Call API /orders/status
+INTERCEPT -> GW_FILTER : (30) Authorization: Bearer <Access Token>
+GW_FILTER -> ROUTER : (31) Route to Order Service
+ROUTER -> ORDER : (32) GET /orders/status
+ORDER --> ROUTER : (33) Return order status (e.g., SHIPPED)
+ROUTER --> GW_FILTER : (34) Return 200 OK
+GW_FILTER --> INTERCEPT : (35) Authorized response
+INTERCEPT --> USER : (36) Display order status in UI
+
+
+' ============================================================
+== 4️⃣ Auto Token Refresh ==
+REFRESH -> STORE : (37) Check token expiry
+STORE -> REFRESH : (38) Expired → trigger refresh
+REFRESH -> TOKEN : (39) POST /token (grant_type=refresh_token)
+TOKEN -> SERVICE : (40) Validate & rotate refresh token
+SERVICE -> DB : (41) Update session
+SERVICE -> REFRESH : (42) Return new tokens
+REFRESH -> STORE : (43) Replace old tokens
+
+
+' ============================================================
+== 5️⃣ Logout / Revocation ==
+USER -> LOGIN : (44) Click Logout
+LOGIN -> TOKEN : (45) POST /logout
+TOKEN -> DB : (46) Invalidate session + refresh token
+DB --> TOKEN : (47) Confirm revocation
+TOKEN --> LOGIN : (48) 204 No Content
+LOGIN --> STORE : (49) Clear tokens from browser
+
+
+' ============================================================
+' ==== MULTIPLE NOTES ====
+
+note right of GW_FILTER #E3F2FD
+<b>🔐 JWT Signing & Verification</b>
+• Keycloak signs JWT with private key (RS256)  
+• Gateway validates signature with JWKS public key  
+• JWKS cached until 'kid' rotates  
+• Stateless validation → no DB calls  
+end note
+
+note right of KEYCLOAK #E8EAF6
+<b>🧠 Token Lifecycle</b>
+• Access Token → 5-15 min TTL  
+• Refresh Token → 30 days  
+• Stored in Keycloak DB (USER_SESSION)  
+• Rotated on refresh → prevents replay attacks  
+end note
+
+note right of ROUTER #E0F7FA
+<b>☁️ Gateway Logic</b>
+1️⃣ Validate JWT & scopes  
+2️⃣ Resolve route by path  
+3️⃣ Propagate user roles downstream  
+4️⃣ Optionally enrich headers  
+end note
+
+note right of ORDER #E8F5E9
+<b>⚙️ Service-Level Security</b>
+Spring Security validates JWT again (optional).  
+Each microservice defines RBAC with:  
+• @PreAuthorize  
+• hasRole('admin') / hasAuthority('scope:read')  
+end note
+
+
+' ============================================================
+' ==== LEGEND (MAIN) ====
+legend right
+<b>🔧 Spring Boot Security Config (Microservices)</b>
+
+@Configuration
+public class SecurityConfig {
+  @Bean
+  SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    http
+      .authorizeHttpRequests(auth -> auth
+        .requestMatchers("/public").permitAll()
+        .requestMatchers("/admin/**").hasRole("admin")
+        .anyRequest().authenticated()
+      )
+      .oauth2ResourceServer(oauth2 -> oauth2.jwt());
+    return http.build();
+  }
+}
+
+<b>application.yml</b>
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:8080/realms/demo
+          jwk-set-uri: http://localhost:8080/realms/demo/protocol/openid-connect/certs
+
+<b>Common Error Codes:</b>
+• 401 — Missing / Expired Access Token  
+• 403 — Role not authorized (scope mismatch)  
+• 400 — Invalid Grant (Refresh Token expired)  
+• 404 — Route not found  
+• 429 — Too many requests  
+• 502 — Downstream service unavailable  
+• 500 — JWKS or Signature Validation failed  
+• 204 — Logout successful
+endlegend
+
+@enduml
