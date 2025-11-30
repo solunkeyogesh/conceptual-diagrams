@@ -1,0 +1,127 @@
+@startuml
+title **Automotive Platform – Kinesis + Kafka + AWS + Microservices + Keycloak + S3 + Athena + WebSocket Real-Time Dashboard**
+
+skinparam shadowing false
+skinparam defaultFontName Courier
+left to right direction
+
+' =====================================================
+'   VEHICLE / EDGE ECU
+' =====================================================
+package "Vehicle / Edge ECU" {
+  rectangle PTP as "PTP Sync"
+  rectangle Telemetry as "Telemetry Collector"
+  rectangle SharedMem as "Shared Memory IPC"
+  rectangle RT as "Real-Time Processor"
+
+  PTP --> Telemetry
+  Telemetry --> SharedMem
+  SharedMem --> RT
+}
+
+cloud Net as "Internet\nHTTPS/MQTT"
+SharedMem --> Net
+
+' =====================================================
+'   KEYCLOAK
+' =====================================================
+package "Identity & Access" {
+  rectangle Keycloak as "Keycloak\n(OIDC/JWT Auth)"
+}
+
+' =====================================================
+'   AWS CLOUD
+' =====================================================
+package "AWS Cloud" {
+
+  rectangle VPC as "VPC"
+  rectangle PublicSub as "Public Subnet"
+  rectangle PrivateSub as "Private Subnet"
+  Net --> VPC
+
+  ' ---------------------------
+  ' INGESTION (KINESIS)
+  ' ---------------------------
+  rectangle APIGW as "API Gateway\n(JWT Validate)"
+  rectangle Kinesis as "Kinesis Stream\n(High-speed ingestion)"
+  rectangle S3raw as "S3 Raw Telemetry Data"
+
+  Net --> APIGW : HTTPS + JWT
+  APIGW --> Keycloak : Token Validation
+  APIGW --> Kinesis : Push Events
+  Kinesis --> S3raw : Backup Copy
+
+  ' ---------------------------
+  ' KINESIS -> KAFKA
+  ' ---------------------------
+  rectangle Kconnect as "Kinesis → Kafka Connector"
+  rectangle Kafka as "Kafka Cluster\n(speed/gps/fault)"
+  Kinesis --> Kconnect
+  Kconnect --> Kafka
+}
+
+' =====================================================
+'   JAVA MICROSERVICES (ECS)
+' =====================================================
+package "Microservices (ECS / EC2)" {
+
+  rectangle TelemetryMS as "TelemetryService\n(Decode + Normalize)"
+  rectangle AnalyticsMS as "AnalyticsService"
+  rectangle DiagnosticsMS as "DiagnosticsService"
+  rectangle NotificationMS as "NotificationService"
+  rectangle CampaignMS as "CampaignService\n(Rules Engine)"
+  rectangle WebSocketGW as "WebSocket Gateway\n(Real-Time Push)"
+
+  Kafka --> TelemetryMS
+  TelemetryMS --> AnalyticsMS
+  TelemetryMS --> DiagnosticsMS
+  TelemetryMS --> NotificationMS
+  TelemetryMS --> CampaignMS : Send Signals
+
+  ' Campaign Rule Flow
+  CampaignMS --> Kafka : Publish campaign-trigger-topic
+  Kafka --> NotificationMS
+
+  ' Real-Time Dashboard Push
+  TelemetryMS --> WebSocketGW : Publish Live Telemetry
+  CampaignMS --> WebSocketGW : Publish Campaign Alerts
+}
+
+' =====================================================
+'   STORAGE & ANALYTICS
+' =====================================================
+package "Storage / Analytics" {
+  rectangle RDS as "RDS MySQL\n(Processed Data)"
+  TelemetryMS --> RDS
+  AnalyticsMS --> RDS
+  DiagnosticsMS --> RDS
+  CampaignMS --> RDS
+
+  rectangle S3proc as "S3 Processed Data"
+  rectangle Crawler as "Glue Crawler"
+  rectangle Athena as "Athena SQL Engine"
+
+  S3raw --> S3proc : ETL (optional)
+  S3proc --> Crawler
+  Crawler --> Athena
+}
+
+' =====================================================
+'   CLIENT APPLICATIONS
+' =====================================================
+package "Client UI" {
+  rectangle Dash as "Fleet Dashboard\n(Real-Time UI)"
+  rectangle AdminUI as "Campaign Admin UI"
+  rectangle AnalyticsUI as "Analytics UI\n(Athena Queries)"
+}
+
+Dash --> Keycloak : Login → JWT
+AdminUI --> Keycloak : Login → JWT
+
+Dash --> WebSocketGW : Real-Time Updates\n(speed/gps/battery/fault/alerts)
+Dash --> APIGW : Secure API Calls\n(History/Trips)
+
+AdminUI --> CampaignMS : Manage Rules\n(JWT Protected)
+AnalyticsUI --> Athena : Run SQL on S3
+
+@enduml
