@@ -1,0 +1,63 @@
+EventBridge Pipe = ek direct pipeline jo event source (jaise SQS, DynamoDB Stream) se event uthakar filter/transform karta hai aur target (Lambda, Step Functions, EventBus, etc.) ko bhej deta hai — without custom code.
+
+Jab lightweight transformation chahiye
+	JSON restructure
+	Unwanted fields remove
+	Rename fields
+
+Jab filtering chahiye at infra level
+
+Jab simple event routing chahiye (no business logic)
+	SQS me message aaya
+	Usme eventType = ORDER_CREATED ho
+	Seedha Lambda ko bhej do
+
+
+EventBridge Rules poll nahi karte, but Pipes karte hain:
+
+| Feature        | Pipe  | Rule | Lambda |
+| -------------- | ----- | ---- | ------ |
+| Poll source    | ✅     | ❌    | ✅      |
+| Filtering      | ✅     | ✅    | ✅      |
+| Transformation | Light | ❌    | Heavy  |
+| Code required  | ❌     | ❌    | ✅      |
+| Orchestration  | ❌     | ❌    | ✅      |
+
+
+“When you see: simple event routing + filtering + no code” → EventBridge Pipes
+
+
+DynamoDB Table
+   │
+   │ (INSERT / MODIFY)
+   ▼
+DynamoDB Stream
+   │
+   ▼
+EventBridge Pipe
+   ├─ Filter (FAILED orders only)
+   ├─ Transform (optional)
+   ▼
+Lambda (Alert / Processing)
+
+
+2.Event Bus kya hota hai? (simple line)
+Event bus = central pipeline jahan events publish hote hain aur jahan se rules ke through targets ko route kiye jaate hain.
+
+An event bus is a router that receives events and delivers them to zero or more destinations, or
+targets. Event buses are well-suited for routing events from many sources to many targets, with
+optional transformation of events prior to delivery to a target.
+
+EventBridge me kitne type ke Event Buses hote hain?
+1️⃣ Default Event Bus
+	AWS by default provide karta hai.
+AWS services ke events:
+
+EC2 state change
+
+S3 object created
+
+CloudTrail events
+
+CodePipeline state change
+
